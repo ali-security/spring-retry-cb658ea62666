@@ -1,0 +1,45 @@
+name: seal-build
+
+# spring-retry 1.3.x has no GitHub Actions CI upstream (it builds on Concourse:
+# ci/scripts/build-project.sh runs `./mvnw clean deploy -U -Pspring`).
+# This workflow mirrors that build on JDK 8 (the release jar's Build-Jdk is
+# 1.8.0_322) with the pom's own java.version=1.6 source/target, via the
+# project's Maven wrapper (Maven 3.8.4).
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "Optional surefire -Dtest selector; empty runs the full suite"
+        required: false
+        default: ""
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up JDK 8
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "8"
+          cache: maven
+      - name: Build and test
+        env:
+          TEST_FILTER: ${{ inputs.test-filter }}
+        run: |
+          # -Ddisable.checks=true is the pom's own switch for the
+          # spring-javaformat validate gate (a formatting check, not a test).
+          if [ -n "$TEST_FILTER" ]; then
+            ./mvnw --batch-mode clean verify -U -Ddisable.checks=true \
+              -Dtest="$TEST_FILTER" -Dsurefire.failIfNoSpecifiedTests=false
+          else
+            ./mvnw --batch-mode clean verify -U -Ddisable.checks=true
+          fi
+      - name: Upload jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: spring-retry-jar
+          path: target/spring-retry-*[0-9].jar
+          if-no-files-found: error
