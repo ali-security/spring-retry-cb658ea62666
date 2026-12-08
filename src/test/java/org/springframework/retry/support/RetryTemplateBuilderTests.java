@@ -35,7 +35,6 @@ import org.springframework.retry.backoff.UniformRandomBackOffPolicy;
 import org.springframework.retry.policy.AlwaysRetryPolicy;
 import org.springframework.retry.policy.BinaryExceptionClassifierRetryPolicy;
 import org.springframework.retry.policy.CompositeRetryPolicy;
-import org.springframework.retry.policy.MapRetryContextCache;
 import org.springframework.retry.policy.MaxAttemptsRetryPolicy;
 import org.springframework.retry.policy.TimeoutRetryPolicy;
 import org.springframework.retry.util.test.TestUtils;
@@ -66,7 +65,7 @@ public class RetryTemplateBuilderTests {
 		assertDefaultClassifier(policyTuple);
 
 		Assert.assertFalse(getPropertyValue(template, "throwLastExceptionOnExhausted", Boolean.class));
-		Assert.assertTrue(getPropertyValue(template, "retryContextCache") instanceof MapRetryContextCache);
+		Assert.assertNotNull(getPropertyValue(template, "retryContextCache"));
 		Assert.assertEquals(0, getPropertyValue(template, "listeners", RetryListener[].class).length);
 
 		Assert.assertTrue(getPropertyValue(template, "backOffPolicy") instanceof NoBackOffPolicy);

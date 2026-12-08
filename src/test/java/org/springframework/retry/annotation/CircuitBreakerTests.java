@@ -29,7 +29,9 @@ import org.springframework.context.annotation.AnnotationConfigApplicationContext
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.retry.RetryContext;
+import org.springframework.retry.backoff.Sleeper;
 import org.springframework.retry.policy.CircuitBreakerRetryPolicy;
+import org.springframework.retry.policy.MapRetryContextCache;
 import org.springframework.retry.support.RetrySynchronizationManager;
 
 import static org.junit.Assert.assertEquals;
@@ -95,6 +97,153 @@ public class CircuitBreakerTests {
 		assertEquals("#root instanceof RuntimeExpression",
 				accessor.getPropertyValue("retryOperations.retryPolicy.delegate.expression.expression"));
 		context.close();
+	}
+
+	@Test
+	public void statefulRetryCacheFloodDoesNotBreakCircuitBreaker() throws Exception {
+		AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext(
+				FloodTestConfiguration.class);
+		try {
+			FloodableStatefulService stateful = context.getBean(FloodableStatefulService.class);
+			GuardedService guarded = context.getBean(GuardedService.class);
+
+			// Flood the shared stateful retry cache with failing invocations whose keys
+			// are never presented again
+			floodStatefulRetryCache(stateful);
+
+			// The circuit breaker must still be able to register its global state
+			guarded.setFail(false);
+			guarded.service();
+			assertEquals(1, guarded.getCount());
+		}
+		finally {
+			context.close();
+		}
+	}
+
+	@Test
+	public void statefulRetryCacheFloodDoesNotResetOpenCircuit() throws Exception {
+		AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext(
+				FloodTestConfiguration.class);
+		try {
+			FloodableStatefulService stateful = context.getBean(FloodableStatefulService.class);
+			GuardedService guarded = context.getBean(GuardedService.class);
+
+			// Open the circuit
+			for (int i = 0; i < 2; i++) {
+				try {
+					guarded.service();
+					fail("Expected exception");
+				}
+				catch (Exception e) {
+				}
+			}
+			assertEquals(2, guarded.getCount());
+			assertTrue((Boolean) guarded.getContext().getAttribute(CircuitBreakerRetryPolicy.CIRCUIT_OPEN));
+
+			floodStatefulRetryCache(stateful);
+
+			// The circuit state must not have been evicted by the flood: still open
+			guarded.setFail(false);
+			try {
+				guarded.service();
+				fail("Expected exception");
+			}
+			catch (Exception e) {
+			}
+			assertEquals(2, guarded.getCount());
+		}
+		finally {
+			context.close();
+		}
+	}
+
+	private void floodStatefulRetryCache(FloodableStatefulService stateful) {
+		int attempts = MapRetryContextCache.DEFAULT_CAPACITY + 100;
+		for (int i = 0; i < attempts; i++) {
+			try {
+				stateful.process("item-" + i);
+				fail("Expected exception");
+			}
+			catch (RuntimeException e) {
+				assertEquals("Unexpected failure for attempt " + i, "Planned", e.getMessage());
+			}
+		}
+		assertEquals(attempts, stateful.getCount());
+	}
+
+	@Configuration
+	@EnableRetry
+	protected static class FloodTestConfiguration {
+
+		@SuppressWarnings("serial")
+		@Bean
+		public Sleeper sleeper() {
+			return new Sleeper() {
+				@Override
+				public void sleep(long period) throws InterruptedException {
+				}
+			};
+		}
+
+		@Bean
+		public FloodableStatefulService floodableStatefulService() {
+			return new FloodableStatefulService();
+		}
+
+		@Bean
+		public GuardedService guardedService() {
+			return new GuardedService();
+		}
+
+	}
+
+	protected static class FloodableStatefulService {
+
+		private int count = 0;
+
+		@Retryable(stateful = true)
+		public void process(String id) {
+			this.count++;
+			throw new RuntimeException("Planned");
+		}
+
+		public int getCount() {
+			return this.count;
+		}
+
+	}
+
+	protected static class GuardedService {
+
+		private int count = 0;
+
+		private boolean fail = true;
+
+		private RetryContext context;
+
+		@CircuitBreaker(value = RuntimeException.class, maxAttempts = 2, openTimeout = 60000,
+				resetTimeout = 600000)
+		public void service() {
+			this.context = RetrySynchronizationManager.getContext();
+			this.count++;
+			if (this.fail) {
+				throw new RuntimeException("Planned");
+			}
+		}
+
+		public void setFail(boolean fail) {
+			this.fail = fail;
+		}
+
+		public RetryContext getContext() {
+			return this.context;
+		}
+
+		public int getCount() {
+			return this.count;
+		}
+
 	}
 
 	@Configuration

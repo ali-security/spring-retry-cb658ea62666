@@ -29,6 +29,7 @@ import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.BeansException;
 import org.springframework.beans.DirectFieldAccessor;
 import org.springframework.beans.factory.config.BeanPostProcessor;
+import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -41,12 +42,16 @@ import org.springframework.retry.backoff.ExponentialBackOffPolicy;
 import org.springframework.retry.backoff.Sleeper;
 import org.springframework.retry.interceptor.RetryInterceptorBuilder;
 import org.springframework.retry.listener.RetryListenerSupport;
+import org.springframework.retry.policy.MapRetryContextCache;
+import org.springframework.retry.policy.RetryContextCache;
 import org.springframework.retry.policy.SimpleRetryPolicy;
 import org.springframework.retry.support.RetryTemplate;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -253,6 +258,53 @@ public class EnableRetryTests {
 		service.service5();
 		assertEquals(12, service.getCount());
 		context.close();
+	}
+
+	@Test
+	public void testAdviceUsesQualifiedRetryContextCaches() {
+		testAdvice(QualifiedRetryContextCachesConfiguration.class, new AdviceAssertions() {
+			@Override
+			public void accept(ApplicationContext context, AnnotationAwareRetryOperationsInterceptor advice) {
+				DirectFieldAccessor directFieldAccessor = new DirectFieldAccessor(advice);
+				assertSame(context.getBean("retryContextCache"),
+						directFieldAccessor.getPropertyValue("retryContextCache"));
+				assertSame(context.getBean("circuitBreakerRetryContextCache"),
+						directFieldAccessor.getPropertyValue("circuitBreakerRetryContextCache"));
+			}
+		});
+	}
+
+	@Test
+	public void testAdviceUsesRetryContextCacheWhenSingleInstance() {
+		testAdvice(SingleRetryContextCacheConfiguration.class, new AdviceAssertions() {
+			@Override
+			public void accept(ApplicationContext context, AnnotationAwareRetryOperationsInterceptor advice) {
+				DirectFieldAccessor directFieldAccessor = new DirectFieldAccessor(advice);
+				assertSame(context.getBean("customRetryContextCache"),
+						directFieldAccessor.getPropertyValue("retryContextCache"));
+				assertNotSame(context.getBean("customRetryContextCache"),
+						directFieldAccessor.getPropertyValue("circuitBreakerRetryContextCache"));
+			}
+		});
+	}
+
+	private void testAdvice(Class<?> configuration, AdviceAssertions assertions) {
+		AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext(configuration);
+		try {
+			RetryConfiguration config = context.getBean(RetryConfiguration.class);
+			AnnotationAwareRetryOperationsInterceptor advice = (AnnotationAwareRetryOperationsInterceptor) new DirectFieldAccessor(
+					config).getPropertyValue("advice");
+			assertions.accept(context, advice);
+		}
+		finally {
+			context.close();
+		}
+	}
+
+	private interface AdviceAssertions {
+
+		void accept(ApplicationContext context, AnnotationAwareRetryOperationsInterceptor advice);
+
 	}
 
 	private Object target(Object target) {
@@ -477,6 +529,33 @@ public class EnableRetryTests {
 		@Bean
 		public NotAnnotatedInterface notAnnotatedInterface() {
 			return new RetryableImplementation();
+		}
+
+	}
+
+	@Configuration
+	@EnableRetry
+	protected static class QualifiedRetryContextCachesConfiguration {
+
+		@Bean
+		RetryContextCache retryContextCache() {
+			return new MapRetryContextCache();
+		}
+
+		@Bean
+		RetryContextCache circuitBreakerRetryContextCache() {
+			return new MapRetryContextCache();
+		}
+
+	}
+
+	@Configuration
+	@EnableRetry
+	protected static class SingleRetryContextCacheConfiguration {
+
+		@Bean
+		RetryContextCache customRetryContextCache() {
+			return new MapRetryContextCache(1024, true);
 		}
 
 	}
